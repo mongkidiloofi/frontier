@@ -1,24 +1,55 @@
-# File: backend/model/paper_repository.py
+"""
+Repository for handling data access logic for Paper models.
+
+This class encapsulates all database operations related to papers, including
+fetching, updating tags, and handling votes. It is designed to be injected
+into controllers with a request-scoped database session.
+"""
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update, func, text
-from typing import List
+from sqlalchemy import select, update, func, text, exists
+from typing import List, Tuple
 
 from .paper import Paper
+from .bookmark import UserPaperBookmark # --- ADDED ---: Import the bookmark model for joins/subqueries
 
 class PaperRepository:
-    async def get_paper_by_id(self, session: AsyncSession, paper_id: int) -> Paper | None:
-        """Retrieves a single paper by its primary key."""
-        # Using session.get is a more direct way to fetch by PK
-        return await session.get(Paper, paper_id)
+    # --- ADDED ---: Make the class DI-friendly by accepting the session on initialization.
+    def __init__(self, session: AsyncSession):
+        """Initializes the repository with a database session."""
+        self.session = session
 
-    async def add_user_tag(self, session: AsyncSession, paper_id: int, tag: str) -> str:
+    # --- MODIFIED ---: Updated to accept user_id and return bookmark status.
+    async def get_paper_by_id(self, paper_id: int, user_id: str | None = None) -> Tuple[Paper, bool] | None:
+        """
+        Retrieves a single paper by its primary key, along with its bookmark status
+        for the given user.
+        
+        Returns:
+            A tuple of (Paper, is_bookmarked) if found, otherwise None.
+        """
+        if user_id:
+            # Create a subquery to check if a bookmark exists for this user and paper.
+            # This is highly efficient in PostgreSQL.
+            is_bookmarked_subquery = exists().where(
+                UserPaperBookmark.paper_id == Paper.id,
+                UserPaperBookmark.user_id == user_id
+            ).label("is_bookmarked")
+
+            stmt = select(Paper, is_bookmarked_subquery).where(Paper.id == paper_id)
+            result = await self.session.execute(stmt)
+            return result.one_or_none()
+        else:
+            # For anonymous users, the paper is never bookmarked.
+            paper = await self.session.get(Paper, paper_id)
+            return (paper, False) if paper else None
+
+
+    async def add_user_tag(self, paper_id: int, tag: str) -> str:
         """
         Atomically attempts to add a tag to a paper's user_tags list.
-        The transaction is managed by the session dependency, not committed here.
         Returns 'SUCCESS', 'FULL', 'EXISTS', or 'NOT_FOUND'.
         """
-        # This raw SQL statement attempts the update under specific conditions.
         stmt = text("""
             UPDATE papers
             SET user_tags = user_tags || :tag::jsonb
@@ -28,18 +59,16 @@ class PaperRepository:
             RETURNING id;
         """).bindparams(paper_id=paper_id, tag=f'"{tag}"')
 
-        result = await session.execute(stmt)
-        updated_id = result.scalar_one_or_none()
-
-        # --- MODIFICATION: Removed session.commit() ---
-        if updated_id:
+        result = await self.session.execute(stmt)
+        if result.scalar_one_or_none():
             return 'SUCCESS'
 
         # If the update failed, we check the state to determine why.
-        paper = await self.get_paper_by_id(session, paper_id)
-        if not paper:
+        paper_tuple = await self.get_paper_by_id(paper_id)
+        if not paper_tuple:
             return 'NOT_FOUND'
-        # Ensure user_tags is not None before checking
+        
+        paper = paper_tuple[0]
         current_tags = paper.user_tags or []
         if tag in current_tags:
             return 'EXISTS'
@@ -48,13 +77,11 @@ class PaperRepository:
         
         return 'UNKNOWN_FAILURE'
 
-    async def remove_user_tag(self, session: AsyncSession, paper_id: int, tag: str) -> str:
+    async def remove_user_tag(self, paper_id: int, tag: str) -> str:
         """
         Atomically removes a tag from a paper's user_tags list.
         Returns 'SUCCESS', 'NOT_FOUND', or 'TAG_NOT_FOUND'.
         """
-        # --- REFACTORED FOR SIMPLICITY ---
-        # The '-' operator removes the specified element from the JSONB array.
         stmt = (
             update(Paper)
             .where(Paper.id == paper_id, Paper.user_tags.contains(f'"{tag}"'))
@@ -62,19 +89,18 @@ class PaperRepository:
             .returning(Paper.id)
         ).bindparams(tag=f'"{tag}"')
         
-        result = await session.execute(stmt)
+        result = await self.session.execute(stmt)
         
-        # --- MODIFICATION: Removed session.commit() ---
         if result.scalar_one_or_none():
             return 'SUCCESS'
         
-        paper = await self.get_paper_by_id(session, paper_id)
-        if not paper:
+        paper_tuple = await self.get_paper_by_id(paper_id)
+        if not paper_tuple:
             return 'NOT_FOUND'
         else:
             return 'TAG_NOT_FOUND'
 
-    async def vote_on_paper(self, session: AsyncSession, paper_id: int, direction: str) -> bool:
+    async def vote_on_paper(self, paper_id: int, direction: str) -> bool:
         """Atomically increments the upvote or downvote count for a paper."""
         if direction not in ['up', 'down']:
             raise ValueError("Direction must be 'up' or 'down'")
@@ -86,31 +112,51 @@ class PaperRepository:
             .where(Paper.id == paper_id)
             .values({column_to_increment: column_to_increment + 1})
         )
-        result = await session.execute(stmt)
-        
-        # --- MODIFICATION: Removed session.commit() ---
-        # The rowcount tells us if a row was actually updated.
+        result = await self.session.execute(stmt)
         return result.rowcount > 0
 
-    # (Query methods below are read-only and need no changes)
+    # --- NOTE ---: The list methods below are also updated. If your `ranking_repository`
+    # performs the final queries, these changes should be applied there instead.
+    # This implementation serves as a complete example.
+    
+    # --- MODIFIED ---: Updated to accept user_id and return bookmark status.
     async def get_recent_openreview_papers(
-        self, session: AsyncSession, limit: int = 50, offset: int = 0, tags: List[str] | None = None,
-        venue: str | None = None, year: int | None = None, category: str | None = None
-    ) -> List[Paper]:
-        query = select(Paper).where(Paper.source == 'openreview')
+        self, session: AsyncSession, user_id: str | None = None, limit: int = 50, offset: int = 0, 
+        tags: List[str] | None = None, venue: str | None = None, year: int | None = None, category: str | None = None
+    ) -> List[Tuple[Paper, bool]]:
+        
+        is_bookmarked_subquery = exists().where(
+            UserPaperBookmark.paper_id == Paper.id,
+            UserPaperBookmark.user_id == user_id
+        ).label("is_bookmarked") if user_id else func.false().label("is_bookmarked")
+        
+        query = select(Paper, is_bookmarked_subquery).where(Paper.source == 'openreview')
         if tags: query = query.where(Paper.keywords.contains(tags))
-        if venue: query = query.where(Paper.venue_or_category.ilike(f"%{venue}%")) # Use ilike for case-insensitivity
+        if venue: query = query.where(Paper.venue_or_category.ilike(f"%{venue}%"))
         if year: query = query.where(func.extract('year', Paper.year_or_date) == year)
         if category: query = query.where(Paper.category == category)
         query = query.order_by(Paper.year_or_date.desc(), Paper.id.desc()).offset(offset).limit(limit)
-        result = await session.execute(query)
-        return result.scalars().all()
+        
+        result = await self.session.execute(query)
+        return result.all()
 
-    async def get_arxiv_papers(self, session: AsyncSession, limit: int = 50, offset: int = 0, tags: List[str] | None = None) -> List[Paper]:
-        query = select(Paper).where(Paper.source == 'arxiv')
+    # --- MODIFIED ---: Updated to accept user_id and return bookmark status.
+    async def get_arxiv_papers(
+        self, session: AsyncSession, user_id: str | None = None, limit: int = 50, offset: int = 0, 
+        tags: List[str] | None = None
+    ) -> List[Tuple[Paper, bool]]:
+
+        is_bookmarked_subquery = exists().where(
+            UserPaperBookmark.paper_id == Paper.id,
+            UserPaperBookmark.user_id == user_id
+        ).label("is_bookmarked") if user_id else func.false().label("is_bookmarked")
+        
+        query = select(Paper, is_bookmarked_subquery).where(Paper.source == 'arxiv')
         if tags: query = query.where(Paper.keywords.contains(tags))
         query = query.order_by(Paper.year_or_date.desc()).offset(offset).limit(limit)
-        result = await session.execute(query)
-        return result.scalars().all()
 
-paper_repository = PaperRepository()
+        result = await self.session.execute(query)
+        return result.all()
+
+# --- REMOVED ---: The singleton instance is no longer needed.
+# paper_repository = PaperRepository()
