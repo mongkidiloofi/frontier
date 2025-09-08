@@ -1,24 +1,38 @@
 # File: backend/main.py
-
-from litestar.config.cors import CORSConfig
+import os
 from litestar import Litestar
+from litestar.config.cors import CORSConfig
 from litestar.di import Provide
-from model.database import SessionMaker
-from sqlalchemy.ext.asyncio import AsyncSession
-from typing import AsyncGenerator
+from litestar.openapi.config import OpenAPIConfig
 
-from controller.paper_controller import PaperController
-from controller.comment_controller import CommentController # <-- IMPORT
-from controller.tag_controller import TagController
+# --- Application Imports (Now using relative imports) ---
+# The leading '.' tells Python to look inside the current package ('backend').
+from .dependencies import get_db_session
+from .controller.paper_controller import PaperController
+from .controller.comment_controller import CommentController
+from .controller.tag_controller import TagController
 
-cors_config = CORSConfig(allow_origins=["http://localhost:5173"])
+# --- CORS Configuration ---
+ALLOWED_ORIGIN = os.getenv("ALLOWED_ORIGIN", "http://localhost:5173")
+cors_config = CORSConfig(allow_origins=[ALLOWED_ORIGIN])
 
-async def provide_db_session() -> AsyncGenerator[AsyncSession, None]:
-    async with SessionMaker() as session:
-        yield session
+# --- OpenAPI (Swagger/Redoc) Documentation Configuration ---
+openapi_config = OpenAPIConfig(
+    title="Frontier API",
+    version="1.0.0",
+    description="API for the Frontier academic paper discovery platform."
+)
 
+# --- Application Instance ---
 app = Litestar(
-    route_handlers=[PaperController, CommentController, TagController], # <-- REGISTER
-    dependencies={"session": Provide(provide_db_session)},
-    cors_config=cors_config
+    route_handlers=[
+        PaperController,
+        CommentController,
+        TagController
+    ],
+    dependencies={
+        "session": Provide(get_db_session)
+    },
+    cors_config=cors_config,
+    openapi_config=openapi_config
 )

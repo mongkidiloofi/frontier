@@ -1,40 +1,40 @@
+# File: backend/model/tag_repository.py
+
 import asyncio
 import time
-from sqlalchemy import select, text
-from typing import List, Set
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+from typing import List
 
-from model.database import SessionMaker
+# Caching Configuration
+CACHE_TTL_SECONDS = 600  # Cache for 10 minutes
 
-# --- Caching Configuration ---
-CACHE_TTL_SECONDS = 600  # Cache the tag list for 10 minutes
-
-class TagService:
+# --- REFACTOR: Rename class from TagService to TagRepository ---
+class TagRepository:
     def __init__(self):
         self._cache: List[str] = []
         self._cache_expiry: float = 0
         self._lock = asyncio.Lock() # Prevents race conditions during cache refresh
 
-    async def get_all_tags(self) -> List[str]:
+    # --- REFACTOR: Rename method for clarity, get_all is more repository-like ---
+    async def get_all(self, session: AsyncSession) -> List[str]:
         """
-        Returns a cached list of all unique, sorted tags.
+        Returns a cached list of all unique, sorted tags from papers.
         If the cache is stale, it triggers a database refresh.
         """
         async with self._lock:
             if time.time() > self._cache_expiry:
-                await self._refresh_cache()
+                await self._refresh_cache(session=session)
             return self._cache
 
-    async def _refresh_cache(self):
+    async def _refresh_cache(self, session: AsyncSession):
         """
         Performs an efficient database query to get all unique tags,
         then updates the in-memory cache.
         """
         print("Refreshing tag cache from database...")
         
-        # --- THIS IS THE FIX ---
-        # This single query is vastly more efficient than fetching all rows.
-        # It uses jsonb_array_elements_text to un-nest all tags from both JSONB columns,
-        # then gets the distinct, non-empty, sorted list directly from the DB.
+        # This query is perfect and stays the same.
         query = text("""
             SELECT DISTINCT tag
             FROM (
@@ -46,14 +46,12 @@ class TagService:
             ORDER BY tag;
         """)
 
-        async with SessionMaker() as session:
-            result = await session.execute(query)
-            # The result is a list of tuples, so we extract the first element of each.
-            all_tags = [row[0] for row in result.all()]
+        result = await session.execute(query)
+        all_tags = [row[0] for row in result.all()]
 
         self._cache = all_tags
         self._cache_expiry = time.time() + CACHE_TTL_SECONDS
         print(f"Cache refreshed. Found {len(self._cache)} unique tags. Next refresh in {CACHE_TTL_SECONDS / 60} minutes.")
 
-# Create a single, reusable instance
-tag_service = TagService()
+# --- REFACTOR: Rename the singleton instance ---
+tag_repository = TagRepository()
