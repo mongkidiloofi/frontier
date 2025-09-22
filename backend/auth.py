@@ -14,10 +14,18 @@ from litestar import Request
 from litestar.exceptions import NotAuthorizedException
 
 # --- Configuration ---
-# Load Supabase configuration from environment variables.
 JWKS_URL = os.getenv("JWKS_URL")
 if not JWKS_URL:
     raise RuntimeError("JWKS_URL is not set. Please add it to your .env file.")
+
+# --- CORRECTED ISSUER DERIVATION ---
+# The correct issuer is the JWKS URL without the final path component.
+# We derive it here to ensure it's always in sync.
+JWKS_URL_SUFFIX = "/.well-known/jwks.json"
+if not JWKS_URL.endswith(JWKS_URL_SUFFIX):
+    raise RuntimeError(f"JWKS_URL in .env file must be the full path ending with '{JWKS_URL_SUFFIX}'")
+ISSUER = JWKS_URL.removesuffix(JWKS_URL_SUFFIX)
+
 
 # This client efficiently fetches and caches the public keys.
 jwks_client = jwt.PyJWKClient(JWKS_URL)
@@ -27,41 +35,30 @@ jwks_client = jwt.PyJWKClient(JWKS_URL)
 @dataclass
 class User:
     """Represents the authenticated user data extracted from the JWT."""
-    id: str      # Corresponds to the 'sub' (subject) claim, which is the Supabase User ID.
-    role: str    # Corresponds to the 'role' claim (e.g., 'authenticated').
-    email: Optional[str] = None # Corresponds to the 'email' claim.
+    id: str
+    role: str
+    email: Optional[str] = None
 
 # --- Core Validation Logic ---
 
 def _decode_and_validate_token(token: str) -> Dict[str, Any]:
     """
     Internal helper to perform the core JWT validation.
-    
-    This function decodes the token, verifies its signature against the JWKS,
-    and checks critical claims like audience and issuer.
-
-    Raises various `jwt` exceptions on failure.
     """
     signing_key = jwks_client.get_signing_key_from_jwt(token).key
     
-    # Decode, verifying the signature, expiration, audience, and issuer.
     return jwt.decode(
         token,
         signing_key,
-        algorithms=["RS256"],
+        algorithms=["ES256"], # This is correct for your ECC key type
         audience="authenticated",
-        issuer=f"{JWKS_URL}/auth/v1",
+        # --- FIX: Use the correctly derived ISSUER variable ---
+        issuer=ISSUER,
     )
 
-# --- Litestar Dependencies ---
+# --- Litestar Dependencies (No changes needed below this line) ---
 
 def get_current_user(request: Request) -> User:
-    """
-    A required dependency that validates the JWT and returns a User object.
-    
-    If the token is missing, invalid, or expired, this will raise a
-    NotAuthorizedException, immediately stopping the request with a 401 error.
-    """
     auth_header = request.headers.get("Authorization")
     if not auth_header:
         raise NotAuthorizedException("Authorization header is missing")
@@ -84,13 +81,6 @@ def get_current_user(request: Request) -> User:
         raise NotAuthorizedException(f"Invalid token: {e}")
 
 def get_optional_user(request: Request) -> Optional[User]:
-    """
-    An optional dependency that returns a User object if a valid token is present,
-    otherwise returns None. This function will never raise an authorization exception.
-    
-    This is useful for endpoints that have different behavior for anonymous vs.
-    authenticated users (e.g., showing a "bookmark" button).
-    """
     auth_header = request.headers.get("Authorization")
     if not auth_header:
         return None
@@ -108,6 +98,4 @@ def get_optional_user(request: Request) -> Optional[User]:
             email=payload.get("email")
         )
     except Exception:
-        # If ANY error occurs during token validation (expired, invalid signature, etc.),
-        # we simply treat the user as anonymous.
         return None

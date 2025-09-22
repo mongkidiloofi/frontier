@@ -1,7 +1,7 @@
 """
 Repository for handling fetching of ranked and sorted papers.
 """
-from sqlalchemy import select, func, or_, false  # <-- CORRECTED IMPORT
+from sqlalchemy import select, func, or_, false
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from typing import List, Tuple
@@ -44,6 +44,7 @@ class RankingRepository:
         result = await self.session.execute(query)
         
         packaged_results = []
+        # .unique() is good practice to prevent duplicates from joins
         for paper, is_bookmarked in result.unique().all():
             ranked_paper = RankedPaper.from_orm(paper)
             packaged_results.append((ranked_paper, is_bookmarked))
@@ -55,7 +56,6 @@ class RankingRepository:
     ) -> List[Tuple[RankedPaper, bool]]:
         """Gets ranked ArXiv papers, sorted by score, including bookmark status."""
         
-        # CORRECTED: Use false() for a literal boolean value, not func.false().
         is_bookmarked_subquery = (
             select(func.count(UserPaperBookmark.paper_id) > 0)
             .where(UserPaperBookmark.paper_id == Paper.id, UserPaperBookmark.user_id == user_id)
@@ -66,14 +66,20 @@ class RankingRepository:
             select(Paper, is_bookmarked_subquery)
             .options(selectinload(Paper.authors))
             .where(Paper.source == 'arxiv')
-            .order_by(Paper.final_score.desc().nulls_last(), Paper.id.desc())
-            .offset(offset)
-            .limit(limit)
         )
+        
         if tags:
-            query = query.where(
-                or_(Paper.keywords.has_any(tags), Paper.user_tags.contains(tags))
-            )
+            # --- FIX: Replaced .has_any() with a backwards-compatible OR chain ---
+            # .has_any() translates to the '?|' operator which is not supported on older PG versions.
+            # This loop builds a chain of (col @> tag1 OR col @> tag2) which is equivalent and works everywhere.
+            tag_conditions = []
+            for tag in tags:
+                tag_conditions.append(Paper.keywords.contains([tag]))
+                tag_conditions.append(Paper.user_tags.contains([tag]))
+            query = query.where(or_(*tag_conditions))
+        
+        # Apply ordering and pagination after all filters
+        query = query.order_by(Paper.final_score.desc().nulls_last(), Paper.id.desc()).offset(offset).limit(limit)
         
         return await self._fetch_and_package_results(query)
 
@@ -84,7 +90,6 @@ class RankingRepository:
     ) -> List[Tuple[RankedPaper, bool]]:
         """Gets ranked OpenReview papers with filters, including bookmark status."""
         
-        # CORRECTED: Use false() for a literal boolean value, not func.false().
         is_bookmarked_subquery = (
             select(func.count(UserPaperBookmark.paper_id) > 0)
             .where(UserPaperBookmark.paper_id == Paper.id, UserPaperBookmark.user_id == user_id)
@@ -95,15 +100,16 @@ class RankingRepository:
             select(Paper, is_bookmarked_subquery)
             .options(selectinload(Paper.authors))
             .where(Paper.source == 'openreview')
-            .order_by(Paper.final_score.desc().nulls_last(), Paper.id.desc())
-            .offset(offset)
-            .limit(limit)
         )
         
         if tags:
-            query = query.where(
-                or_(Paper.keywords.has_any(tags), Paper.user_tags.contains(tags))
-            )
+            # --- FIX: Applying the same backwards-compatible logic here ---
+            tag_conditions = []
+            for tag in tags:
+                tag_conditions.append(Paper.keywords.contains([tag]))
+                tag_conditions.append(Paper.user_tags.contains([tag]))
+            query = query.where(or_(*tag_conditions))
+            
         if venue:
             query = query.where(Paper.venue_or_category.ilike(f"%{venue}%"))
         if year:
@@ -112,5 +118,8 @@ class RankingRepository:
             query = query.where(Paper.year_or_date >= start_date, Paper.year_or_date < end_date)
         if category:
             query = query.where(Paper.category == category)
+        
+        # Apply ordering and pagination after all filters
+        query = query.order_by(Paper.final_score.desc().nulls_last(), Paper.id.desc()).offset(offset).limit(limit)
         
         return await self._fetch_and_package_results(query)

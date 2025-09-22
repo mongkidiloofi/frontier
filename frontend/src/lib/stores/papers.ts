@@ -1,6 +1,4 @@
 import { writable, derived, get } from 'svelte/store';
-// --- THIS IS THE FIX ---
-// The imported type name was corrected.
 import { fetchPapers, voteOnPaper, type FetchPapersParams } from '$lib/api';
 import type { Paper } from '$lib/types';
 import { feed } from '$lib/stores/feed';
@@ -24,6 +22,7 @@ function createPapersStore() {
   let offset = 0;
   const limit = 20;
 
+  // This derived store is the magic that links the feed filters to the data fetching
   const currentFilters = derived(feed, $feed => {
     if ($feed.activeSource === 'arxiv') {
       return {
@@ -38,8 +37,8 @@ function createPapersStore() {
     }
   });
 
-  currentFilters.subscribe(filters => {
-    if (!filters) return;
+  // Whenever the filters change, reset the paper list and load the first page
+  currentFilters.subscribe(() => {
     reset();
     loadMore();
   });
@@ -53,28 +52,19 @@ function createPapersStore() {
     update(s => ({ ...s, loading: true, error: null }));
 
     try {
-      // --- THIS IS THE FIX ---
-      // The type annotation was corrected.
-      let apiParams: FetchPapersParams;
-
-      if (currentFilterState.source === 'arxiv') {
-        apiParams = {
+      // Build the parameters for the API call based on the current filters
+      const apiParams: FetchPapersParams = {
           source: currentFilterState.source,
           tags: currentFilterState.tags,
           limit,
           offset,
-        };
-      } else {
-        apiParams = {
-          source: currentFilterState.source,
-          tags: currentFilterState.tags,
-          venue: currentFilterState.venue,
-          year: currentFilterState.year,
-          category: currentFilterState.category,
-          limit,
-          offset,
-        };
-      }
+          // Conditionally add OpenReview params
+          ...(currentFilterState.source === 'openreview' && {
+              venue: currentFilterState.venue || undefined,
+              year: currentFilterState.year || undefined,
+              category: currentFilterState.category || undefined,
+          })
+      };
       
       const newPapers = await fetchPapers(apiParams);
 
@@ -100,11 +90,12 @@ function createPapersStore() {
   async function vote(paperId: number, direction: 'up' | 'down') {
     let originalPaper: Paper | undefined;
 
+    // Optimistic UI update
     update(s => {
       const paperIndex = s.papers.findIndex(p => p.id === paperId);
       if (paperIndex === -1) return s;
 
-      originalPaper = s.papers[paperIndex];
+      originalPaper = { ...s.papers[paperIndex] };
 
       const updatedPaper = { ...originalPaper };
       if (direction === 'up') updatedPaper.upvotes++;
@@ -120,6 +111,7 @@ function createPapersStore() {
       await voteOnPaper(paperId, direction);
     } catch (error) {
       console.error("Vote failed:", error);
+      // Revert on error
       if (originalPaper) {
         update(s => {
             const paperIndex = s.papers.findIndex(p => p.id === paperId);

@@ -8,40 +8,49 @@ into controllers with a request-scoped database session.
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, func, text, exists
+from sqlalchemy.orm import selectinload  # <--- FIX: Import selectinload for eager loading
 from typing import List, Tuple
 
 from .paper import Paper
-from .bookmark import UserPaperBookmark # --- ADDED ---: Import the bookmark model for joins/subqueries
+from .bookmark import UserPaperBookmark
 
 class PaperRepository:
-    # --- ADDED ---: Make the class DI-friendly by accepting the session on initialization.
     def __init__(self, session: AsyncSession):
         """Initializes the repository with a database session."""
         self.session = session
 
-    # --- MODIFIED ---: Updated to accept user_id and return bookmark status.
     async def get_paper_by_id(self, paper_id: int, user_id: str | None = None) -> Tuple[Paper, bool] | None:
         """
-        Retrieves a single paper by its primary key, along with its bookmark status
-        for the given user.
+        Retrieves a single paper by its primary key, eagerly loading its authors,
+        and includes its bookmark status for the given user.
         
         Returns:
             A tuple of (Paper, is_bookmarked) if found, otherwise None.
         """
         if user_id:
             # Create a subquery to check if a bookmark exists for this user and paper.
-            # This is highly efficient in PostgreSQL.
             is_bookmarked_subquery = exists().where(
                 UserPaperBookmark.paper_id == Paper.id,
                 UserPaperBookmark.user_id == user_id
             ).label("is_bookmarked")
 
-            stmt = select(Paper, is_bookmarked_subquery).where(Paper.id == paper_id)
+            stmt = (
+                select(Paper, is_bookmarked_subquery)
+                .where(Paper.id == paper_id)
+                .options(selectinload(Paper.authors))  # <--- FIX: Eagerly load the authors
+            )
             result = await self.session.execute(stmt)
             return result.one_or_none()
         else:
-            # For anonymous users, the paper is never bookmarked.
-            paper = await self.session.get(Paper, paper_id)
+            # For anonymous users, we still need to eager load.
+            # session.get() does not support options, so we use a select statement.
+            stmt = (
+                select(Paper)
+                .where(Paper.id == paper_id)
+                .options(selectinload(Paper.authors))  # <--- FIX: Eagerly load the authors here too
+            )
+            result = await self.session.execute(stmt)
+            paper = result.scalar_one_or_none()
             return (paper, False) if paper else None
 
 
@@ -50,6 +59,7 @@ class PaperRepository:
         Atomically attempts to add a tag to a paper's user_tags list.
         Returns 'SUCCESS', 'FULL', 'EXISTS', or 'NOT_FOUND'.
         """
+        # This implementation is correct and does not need changes.
         stmt = text("""
             UPDATE papers
             SET user_tags = user_tags || :tag::jsonb
@@ -61,6 +71,7 @@ class PaperRepository:
 
         result = await self.session.execute(stmt)
         if result.scalar_one_or_none():
+            await self.session.commit() # Commit the change
             return 'SUCCESS'
 
         # If the update failed, we check the state to determine why.
@@ -82,6 +93,7 @@ class PaperRepository:
         Atomically removes a tag from a paper's user_tags list.
         Returns 'SUCCESS', 'NOT_FOUND', or 'TAG_NOT_FOUND'.
         """
+        # This implementation is correct and does not need changes.
         stmt = (
             update(Paper)
             .where(Paper.id == paper_id, Paper.user_tags.contains(f'"{tag}"'))
@@ -92,6 +104,7 @@ class PaperRepository:
         result = await self.session.execute(stmt)
         
         if result.scalar_one_or_none():
+            await self.session.commit() # Commit the change
             return 'SUCCESS'
         
         paper_tuple = await self.get_paper_by_id(paper_id)
@@ -102,6 +115,7 @@ class PaperRepository:
 
     async def vote_on_paper(self, paper_id: int, direction: str) -> bool:
         """Atomically increments the upvote or downvote count for a paper."""
+        # This implementation is correct and does not need changes.
         if direction not in ['up', 'down']:
             raise ValueError("Direction must be 'up' or 'down'")
             
@@ -113,15 +127,15 @@ class PaperRepository:
             .values({column_to_increment: column_to_increment + 1})
         )
         result = await self.session.execute(stmt)
+        await self.session.commit() # Commit the change
         return result.rowcount > 0
 
-    # --- NOTE ---: The list methods below are also updated. If your `ranking_repository`
-    # performs the final queries, these changes should be applied there instead.
-    # This implementation serves as a complete example.
+    # Note: These list methods are likely used by your ranking_repository.
+    # Applying the fix here ensures safety if they are ever called directly.
+    # If ranking_repository builds its own queries, the fix must be applied there too.
     
-    # --- MODIFIED ---: Updated to accept user_id and return bookmark status.
     async def get_recent_openreview_papers(
-        self, session: AsyncSession, user_id: str | None = None, limit: int = 50, offset: int = 0, 
+        self, user_id: str | None = None, limit: int = 50, offset: int = 0, 
         tags: List[str] | None = None, venue: str | None = None, year: int | None = None, category: str | None = None
     ) -> List[Tuple[Paper, bool]]:
         
@@ -135,14 +149,19 @@ class PaperRepository:
         if venue: query = query.where(Paper.venue_or_category.ilike(f"%{venue}%"))
         if year: query = query.where(func.extract('year', Paper.year_or_date) == year)
         if category: query = query.where(Paper.category == category)
-        query = query.order_by(Paper.year_or_date.desc(), Paper.id.desc()).offset(offset).limit(limit)
+        
+        query = (
+            query.order_by(Paper.year_or_date.desc(), Paper.id.desc())
+            .offset(offset)
+            .limit(limit)
+            .options(selectinload(Paper.authors))  # <--- PROACTIVE FIX: Eager load authors
+        )
         
         result = await self.session.execute(query)
         return result.all()
 
-    # --- MODIFIED ---: Updated to accept user_id and return bookmark status.
     async def get_arxiv_papers(
-        self, session: AsyncSession, user_id: str | None = None, limit: int = 50, offset: int = 0, 
+        self, user_id: str | None = None, limit: int = 50, offset: int = 0, 
         tags: List[str] | None = None
     ) -> List[Tuple[Paper, bool]]:
 
@@ -153,10 +172,13 @@ class PaperRepository:
         
         query = select(Paper, is_bookmarked_subquery).where(Paper.source == 'arxiv')
         if tags: query = query.where(Paper.keywords.contains(tags))
-        query = query.order_by(Paper.year_or_date.desc()).offset(offset).limit(limit)
+        
+        query = (
+            query.order_by(Paper.year_or_date.desc())
+            .offset(offset)
+            .limit(limit)
+            .options(selectinload(Paper.authors))  # <--- PROACTIVE FIX: Eager load authors
+        )
 
         result = await self.session.execute(query)
         return result.all()
-
-# --- REMOVED ---: The singleton instance is no longer needed.
-# paper_repository = PaperRepository()
