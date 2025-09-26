@@ -1,5 +1,3 @@
-# backend/main.py
-
 """
 Main application entry point for the Frontier backend API.
 
@@ -27,6 +25,8 @@ from .controller.comment_controller import CommentController
 from .controller.tag_controller import TagController
 from .controller.user_controller import UserController
 from .controller.auth_controller import AuthController
+# --- ADDED ---
+from .controller.list_controller import ReadingListController, ListEntryController
 
 # --- Dependency Provider Imports ---
 from .dependencies import (
@@ -37,6 +37,9 @@ from .dependencies import (
     provide_comment_repository,
     provide_profile_repository,
     provide_auth_service,
+    # --- ADDED ---
+    provide_reading_list_repository,
+    provide_reading_list_service,
 )
 from .auth import get_current_profile, get_optional_profile, get_token_user
 
@@ -64,9 +67,13 @@ dependencies = {
     "bookmark_repo": Provide(provide_bookmark_repository),
     "comment_repo": Provide(provide_comment_repository),
     "profile_repo": Provide(provide_profile_repository),
+    # --- ADDED ---
+    "list_repo": Provide(provide_reading_list_repository),
 
     # Services (which depend on repositories)
     "auth_service": Provide(provide_auth_service),
+    # --- ADDED ---
+    "list_service": Provide(provide_reading_list_service),
 
     # --- CORRECTED AUTHENTICATION DEPENDENCIES ---
     # We define a single key, "profile", for the concept of the current user's profile.
@@ -75,7 +82,7 @@ dependencies = {
     # For protected routes that REQUIRE a user, we will override this dependency
     # at the Controller or Router level with `Provide(get_current_profile)`.
     "profile": Provide(get_optional_profile),
-    
+
     # This dependency provides the raw token data and is a distinct concept.
     # It does not conflict and can remain.
     "token_user": Provide(get_token_user),
@@ -102,6 +109,9 @@ app = Litestar(
         TagController,
         UserController,
         AuthController,
+        # --- ADDED ---
+        ReadingListController,
+        ListEntryController,
     ],
     dependencies=dependencies,
     cors_config=cors_config,

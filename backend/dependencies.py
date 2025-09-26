@@ -17,9 +17,13 @@ from backend.model.ranking_repository import RankingRepository
 from backend.model.bookmark_repository import BookmarkRepository
 from backend.model.comment_repository import CommentRepository
 from backend.model.profile_repository import ProfileRepository
+# --- ADDED ---
+from backend.model.reading_list_repository import ReadingListRepository
 
 # --- Service Imports ---
 from backend.services.auth_service import AuthService
+# --- ADDED ---
+from backend.services.list_service import ReadingListService
 
 
 # 1. Database Session (Unit of Work)
@@ -71,6 +75,12 @@ async def provide_profile_repository(session: AsyncSession) -> ProfileRepository
     return ProfileRepository(session=session)
 
 
+# --- ADDED ---
+async def provide_reading_list_repository(session: AsyncSession) -> ReadingListRepository:
+    """Provides a ReadingListRepository instance."""
+    return ReadingListRepository(session=session)
+
+
 # 3. Service Providers
 # These functions depend on repositories or other services.
 
@@ -80,3 +90,12 @@ async def provide_auth_service(profile_repo: ProfileRepository) -> AuthService:
     This service depends on the ProfileRepository to perform its operations.
     """
     return AuthService(profile_repo=profile_repo)
+
+
+# --- ADDED ---
+async def provide_reading_list_service(repository: ReadingListRepository) -> ReadingListService:
+    """
+    Provides a ReadingListService instance.
+    This service depends on the ReadingListRepository.
+    """
+    return ReadingListService(repository=repository)

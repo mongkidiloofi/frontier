@@ -1,11 +1,21 @@
+"""
+This module defines the Profile model, which represents application-specific
+user data linked to Supabase's auth.users table.
+"""
 import enum
 import uuid
+from typing import List, TYPE_CHECKING
 
 from sqlalchemy import Column, Enum, String
 from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, relationship
 
 # Assuming you have a declarative base from database.py
 from .database import Base
+
+# --- ADDED: Type checking block to prevent circular imports ---
+if TYPE_CHECKING:
+    from .reading_list import ReadingList
 
 
 class AccountType(str, enum.Enum):
@@ -21,26 +31,20 @@ class Profile(Base):
     """
     Represents a user's public profile, linked to their authentication identity
     in Supabase's `auth.users` table.
-
-    This table stores application-specific user data that is not handled by
-    Supabase Auth, such as account type and username for anonymous users.
     """
     __tablename__ = "profiles"
 
-    # This ID is a foreign key to supabase.auth.users.id.
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-
-    # The type of account, determining how the user is represented in the app.
     account_type = Column(Enum(AccountType), nullable=False)
-
-    # A unique username, primarily used for 'anonymous' and 'semi_anonymous'
-    # accounts. It is optional for 'public' accounts but can be set.
     username = Column(String, unique=True, nullable=True)
-
-    # The user's full name, typically provided by an OAuth provider or
-    # set by the user themselves. Primarily for 'public' accounts.
     full_name = Column(String, nullable=True)
 
-    # --- ORCID-related columns have been removed ---
-    # is_orcid_verified
-    # orcid_id
+    # --- ADDED: Bi-directional relationship to ReadingList ---
+    # This creates a 'profile.reading_lists' attribute that will hold all
+    # ReadingList objects created by this profile. It is the other side
+    # of the 'ReadingList.creator' relationship.
+    reading_lists: Mapped[List["ReadingList"]] = relationship(
+        back_populates="creator",
+        cascade="all, delete-orphan", # Optional: Deletes user's lists if profile is deleted
+        foreign_keys="ReadingList.creator_id"
+    )

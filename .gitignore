@@ -1,22 +1,32 @@
-# Python/Backend
+# --- Secrets & Credentials ---
+# Critical files containing passwords or keys. DO NOT COMMIT.
+.env
+alembic.ini 
+
+# --- ADDED: Contains database password for migrations.
+
+# --- Python/Backend ---
 venv/
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
-.env
+# More comprehensive Python build artifacts
+build/
+dist/
+*.egg-info/
 
-# Node/Frontend
+# --- Node/Frontend ---
 /node_modules
 frontend/node_modules/
 frontend/dist/
 frontend/.svelte-kit/
 frontend/build/
-.DS_Store
 
-# IDE & OS files
+# --- IDE & OS Files ---
 .vscode/
 .idea/
+.DS_Store
 *.swp
 *.swo
 *~
